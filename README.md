@@ -5,7 +5,7 @@
 
 Analyze a chess position on Windows without moving pieces to a second board. ChessGhost reads the board area you select, runs Stockfish 19 locally, and draws a suggested move over the board. The interface supports English and Russian.
 
-**[Download ChessGhost for Windows x64](https://github.com/BRUTALNIYARBUZIK/ChessGhost/releases/latest/download/ChessGhost-Setup.exe)** · [All releases](https://github.com/BRUTALNIYARBUZIK/ChessGhost/releases)
+**[Download ChessGhost for Windows x64](https://github.com/L0x1Bo1/ChessGhost/releases/latest/download/ChessGhost-Setup.exe)** · [All releases](https://github.com/L0x1Bo1/ChessGhost/releases)
 
 ![ChessGhost practice demo showing the queen moving from h5 to f7 for checkmate](demo.gif)
 
