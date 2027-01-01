@@ -1,8 +1,15 @@
-# ChessGhost
+<p align="center">
+  <img src="logo.png" width="96" height="96" alt="ChessGhost logo">
+</p>
+<h1 align="center">ChessGhost</h1>
 
 Analyze a chess position on Windows without moving pieces to a second board. ChessGhost reads the board area you select, runs Stockfish 19 locally, and draws a suggested move over the board. The interface supports English and Russian.
 
 **[Download ChessGhost for Windows x64](https://github.com/BRUTALNIYARBUZIK/ChessGhost/releases/latest/download/ChessGhost-Setup.exe)** · [All releases](https://github.com/BRUTALNIYARBUZIK/ChessGhost/releases)
+
+![ChessGhost practice demo showing the queen moving from h5 to f7 for checkmate](demo.gif)
+
+*Illustrated demo: ChessGhost draws the arrow. You make the move.*
 
 ## Quick start
 
@@ -14,6 +21,12 @@ Analyze a chess position on Windows without moving pieces to a second board. Che
 If you use a new piece theme, start with the initial position. Select the board again after moving the window or changing the zoom level. A screenshot alone cannot reliably establish castling or en passant rights. Use FEN when those details matter.
 
 Use ChessGhost for practice and analysis. Do not use engine assistance in games where it is prohibited.
+
+## Screenshots
+
+| Board controls and playing strength | FEN analysis with Stockfish 19 |
+| :---: | :---: |
+| ![English controls with Balanced strength and Blitz timing selected](controls.png) | ![Max strength analysis showing h5 to f7 as the best move](analysis.png) |
 
 ## Build from source
 
