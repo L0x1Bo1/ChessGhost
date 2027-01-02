@@ -58,8 +58,8 @@ public sealed class Arrow : Form {
     public Arrow() {
         FormBorderStyle=FormBorderStyle.None; ShowInTaskbar=false; TopMost=true;
         StartPosition=FormStartPosition.Manual; BackColor=TransparencyKey=Color.Fuchsia;
-        Opacity=.90; DoubleBuffered=true;
-        expiry.Tick+=delegate { Clear(); };
+        Opacity=Alpha; DoubleBuffered=true;
+        expiry.Tick+=delegate { Clear(); Expired=true; };
     }
     protected override bool ShowWithoutActivation {get{return true;}}
     protected override CreateParams CreateParams {
@@ -69,7 +69,9 @@ public sealed class Arrow : Form {
         float x=sq[0]-'a'+.5f,y='8'-sq[1]+.5f;
         return new PointF((flipped?8-x:x)*size/8,(flipped?8-y:y)*size/8);
     }
-    public void Clear() {expiry.Stop(); Hide();}
+    public const double Alpha=.90;
+    public bool Expired;
+    public void Clear() {Expired=false; expiry.Stop(); Hide();}
     public void Place(Rectangle board,string move,bool flipped,bool show) {
         Clear();
         PointF a=Cell(move,board.Width,flipped),b=Cell(move.Substring(2),board.Width,flipped);

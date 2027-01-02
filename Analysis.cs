@@ -112,7 +112,9 @@ public static class Analysis {
                     try{
                         var w=p.StandardInput;
                         if(cold){
-                            w.AutoFlush=true;w.WriteLine("uci");WaitFor(p,"uciok");
+                            // A UTF-8 console puts a byte order mark before the first
+                            // line; let an empty line take it.
+                            w.AutoFlush=true;w.WriteLine();w.WriteLine("uci");WaitFor(p,"uciok");
                             w.WriteLine("setoption name Threads value 1");
                             w.WriteLine("setoption name Hash value 8");
                         }

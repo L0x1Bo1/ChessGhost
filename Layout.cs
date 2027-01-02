@@ -27,7 +27,7 @@ internal static class Layout {
         string files=""+(char)('a'+layout.LastIndexOf('r'))+(char)('a'+layout.IndexOf('r'));
         return files.ToUpperInvariant()+files;
     }
-    static int Rook(char c) {
+    internal static int Rook(char c) {
         char file=char.ToLowerInvariant(c);
         return (char.IsUpper(c)?56:0)+(file=='k'?7:file=='q'?0:file-'a');
     }

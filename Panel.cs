@@ -45,6 +45,10 @@ public sealed class Panel : Form {
     readonly BoardWatch watch=new BoardWatch();
     int generation;
     bool paused;
+    int lostSince,lastRead;
+    bool unread;
+    // Shortest pause between two reads of a restless board while the arrow is up.
+    const int Reread=1200;
     readonly Button[] levels=new Button[Strength.Names.Length];
     readonly Strength.Series series=new Strength.Series();
     readonly Button[] tempos=new Button[3];
@@ -235,16 +239,25 @@ public sealed class Panel : Form {
             }
             watch.Sample(board);
             bool ready=watch.Ready(arrow.Visible?last:"",black);
+            bool rested=unchecked(Environment.TickCount-lastRead)>=Reread;
             if(!ready){
                 if(watch.Pending){
-                    status.Text="Проверяю позицию…";state.Text="";
-                    arrow.Clear();timer.Interval=Tempo.Settle[tempo];
+                    // Animation alone must not blink the arrow away.
+                    if(!watch.Noisy){status.Text="Проверяю позицию…";state.Text="";arrow.Clear();}
+                    timer.Interval=Tempo.Settle[tempo];
                     return;
                 }
-                if(!recheck.Due(Environment.TickCount))return;
+                if(!recheck.Due(Environment.TickCount) && !(unread && rested))return;
             }
+            // Every read blinks the arrow, so a restless board is not read back to back.
+            if(watch.Noisy && arrow.Visible && !rested){unread=true;return;}
+            unread=false;lastRead=Environment.TickCount;
+            bool forced=watch.Noisy,answered=arrow.Visible||arrow.Expired;
+            string before=fen.Text;
             ReadPosition();
             recheck.Clear();
+            // A restless board is re-read all the time: keep an unchanged answer.
+            if(forced && answered && last.Length!=0 && fen.Text==before)return;
             if(reader.White==black){
                 status.Text="Жду ход соперника…";
                 recheck.Schedule(Environment.TickCount,false);return;
@@ -257,10 +270,16 @@ public sealed class Panel : Form {
           }
     }
     void RetryBoard(string text){
-        arrow.Clear();last="";reader.ResetGrid();
-        state.Text="Очередь хода не определена.";
+        // One bad frame of an animated board is not a lost board.
+        if(!watch.Noisy || recheck.Failures>0){arrow.Clear();last="";}
+        reader.ResetGrid();
         recheck.Schedule(Environment.TickCount,true);
-        status.Text=recheck.Failures==1?"Перечитываю доску…":text;
+        if(recheck.Failures==1)lostSince=Environment.TickCount;
+        // Effects and camera moves hide the board for a few seconds. The history is
+        // still good then, so do not suggest selecting the board again.
+        bool covered=timer.Enabled && reader.HasPosition && unchecked(Environment.TickCount-lostSince)<12000;
+        state.Text=covered?"":"Очередь хода не определена.";
+        status.Text=recheck.Failures==1?"Перечитываю доску…":covered?"Жду, пока доска освободится…":text;
         timer.Interval=recheck.Failures==1?150:Tempo.Poll[tempo];
     }
     async void Scan(object sender,EventArgs args) {
@@ -272,21 +291,51 @@ public sealed class Panel : Form {
     bool ValidArea(){
         return board.Width>=240 && board.Width<=8192 && SystemInformation.VirtualScreen.Contains(board);
     }
-    void ReadPosition(){
-        string value;
-        using(var image=new Bitmap(board.Width,board.Height,System.Drawing.Imaging.PixelFormat.Format32bppRgb)){
-            using(var g=Graphics.FromImage(image))g.CopyFromScreen(board.Location,Point.Empty,image.Size);
-            string hint=fen.TextLength==8?ChessGhost.Layout.FromRank(fen.Text):null;
-            try {value=reader.Read(image,side,hint);}
+    // Screenshots include our own arrow: take it out just while they are made.
+    // Reading and median filtering happen afterwards, with the arrow back.
+    Bitmap[] Shoot(int count){
+        var frames=new Bitmap[count];
+        bool shown=arrow.Visible;
+        if(shown){arrow.Opacity=0;System.Threading.Thread.Sleep(35);}
+        try {
+            for(int i=0;i<count;i++){
+                if(i>0)System.Threading.Thread.Sleep(50);
+                frames[i]=new Bitmap(board.Width,board.Height,System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+                using(var g=Graphics.FromImage(frames[i]))g.CopyFromScreen(board.Location,Point.Empty,frames[i].Size);
+            }
+        } finally {if(shown)arrow.Opacity=Arrow.Alpha;}
+        return frames;
+    }
+    Bitmap Grab(){return Shoot(1)[0];}
+    // Several frames with moving effects filtered out.
+    Bitmap Calm(int count){return BoardWatch.Median(Shoot(count));}
+    string Recognise(string hint){
+        reader.Cautious=timer.Enabled && watch.Noisy || !reader.HasPosition;
+        try {
+            // A re-check under a visible arrow takes one frame: the blink stays short.
+            using(var image=timer.Enabled && watch.Noisy && !arrow.Visible?Calm(3):Grab())
+                return reader.Read(image,side,hint);
+        } catch(ArgumentException){}
+        using(var image=Calm(5)){
+            try {return reader.Read(image,side,hint);}
             catch(ArgumentException){
-                if(!timer.Enabled || recheck.Failures==0)throw;
-                // Retry from the current image alone. Commit only a valid FEN.
-                var fresh=new Reader{Flipped=reader.Flipped};
-                value=fresh.Read(image,side,hint);
+                // Give up the move history only after the failure has persisted.
+                if(!timer.Enabled || recheck.Failures<3)throw;
+                // Retry from current captures alone. Commit only a confirmed FEN.
+                var fresh=new Reader{Flipped=reader.Flipped,Cautious=true};
+                try {fresh.Read(image,side,hint);} catch(ArgumentException){}
+                string value;
+                using(var again=Calm(3))value=fresh.Read(again,side,hint);
                 if(fresh.Flipped!=reader.Flipped)series.NewGame();
                 reader=fresh;
+                return value;
             }
         }
+    }
+    void ReadPosition(){
+        string value;
+        string hint=fen.TextLength==8?ChessGhost.Layout.FromRank(fen.Text):null;
+        value=Recognise(hint);
         if(reader.NewGame){series.NewGame();last="";arrow.Clear();retried=false;}
         black=reader.Flipped;UpdateFlip();side=null;TurnLabel();
         if(fen.Text!=value){fen.Text=value;retried=false;}
@@ -370,8 +419,18 @@ public sealed class Panel : Form {
             if(timer.Enabled){
                 if(!InView())return;
                 watch.Sample(board);
-                if((Control.MouseButtons!=MouseButtons.None && board.Contains(Cursor.Position)) || watch.Changed("",black)){
+                bool held=Control.MouseButtons!=MouseButtons.None && board.Contains(Cursor.Position);
+                bool moved=!held && watch.Changed("",black);
+                if(held || moved && !watch.Noisy){
                     status.Text="Проверяю позицию…";watch.Reset();return;
+                }
+                // Pixels never stop on an animated board: compare positions instead.
+                if(moved){
+                    try {ReadPosition();} catch(ArgumentException){return;}
+                    if(Analysis.Position(fen.Text)!=pos){
+                        // The board moved on during the search: let the next tick take it from here.
+                        status.Text="Проверяю позицию…";watch.Reset();return;
+                    }
                 }
             }
             if(last=="") status.Text="Нет допустимых ходов. Мат или пат."; else Display();

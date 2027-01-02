@@ -30,9 +30,22 @@ internal sealed class BoardWatch : IDisposable {
     }
     int[] baseline=new int[N*N], current=new int[N*N];
     bool known, settling;
+    int since;
+    // Longest wait for a still frame before reading an animated board anyway.
+    const int Patience=450;
+    public bool Noisy {get;private set;}
+    // One still frame between two animation frames does not make a board calm.
+    const int Calm=3000;
+    int restless;
     IntPtr owner;
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
+    [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window,out int process);
+    // Showing the arrow can focus it while the panel is in front.
+    static bool Ours(IntPtr window){
+        int process;GetWindowThreadProcessId(window,out process);
+        using(var self=System.Diagnostics.Process.GetCurrentProcess())return process==self.Id;
+    }
     [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
     [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,int flag);
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
@@ -50,16 +63,17 @@ internal sealed class BoardWatch : IDisposable {
         if(panel.WindowState!=FormWindowState.Minimized && panel.Bounds.IntersectsWith(b))return false;
         IntPtr front=GetForegroundWindow();
         if(owner!=IntPtr.Zero && front!=owner && !IsWindow(owner))Restart();
-        if(owner!=IntPtr.Zero && front!=owner && front!=panel.Handle)return false;
+        bool mine=front==panel.Handle || Ours(front);
+        if(owner!=IntPtr.Zero && front!=owner && !mine)return false;
         int inset=Math.Max(6,b.Width/32);
         IntPtr h=Root(b.Left+inset,b.Top+inset);
         if(h==IntPtr.Zero || h==panel.Handle || (owner!=IntPtr.Zero && h!=owner) ||
-            (front!=panel.Handle && front!=h) || Root(b.Right-1-inset,b.Bottom-1-inset)!=h)return false;
+            (!mine && front!=h) || Root(b.Right-1-inset,b.Bottom-1-inset)!=h)return false;
         owner=h;
         return true;
     }
     public void Restart(){owner=IntPtr.Zero;Reset();}
-    public void Reset(){known=settling=false;}
+    public void Reset(){known=settling=Noisy=false;}
     public bool Pending {get{return !known || settling;}}
     public void Sample(Rectangle b){
         IntPtr src=GetDC(IntPtr.Zero);
@@ -93,25 +107,68 @@ internal sealed class BoardWatch : IDisposable {
         if(arrow.Length>0){a=Arrow.Cell(arrow,N,black);b=Arrow.Cell(arrow.Substring(2),N,black);}
         float dx=b.X-a.X,dy=b.Y-a.Y,len=dx*dx+dy*dy;
         double head=len==0?0:1-5/Math.Sqrt(len);
-        int differences=0;
+        // Count per square: drifting particles and faint shimmer add up across
+        // the whole board, while a moved piece repaints a good part of a square.
+        var differences=new int[64];
         for(int i=0;i<current.Length;i++){
-            if(((baseline[i]^current[i])&0xf8f8f8)==0)continue;
+            if(!Differs(baseline[i],current[i]))continue;
             if(len>0){
                 float x=i%N-a.X,y=i/N-a.Y,t=Math.Max(0,Math.Min(1,(x*dx+y*dy)/len));
                 x-=t*dx;y-=t*dy;
                 if(x*x+y*y<= (t>head?16:6.25))continue;
             }
-            if(++differences>=10)return true;
+            if(++differences[i/N/(N/8)*8+i%N/(N/8)]>=12)return true;
         }
         return false;
     }
+    static bool Differs(int a,int b){
+        return Math.Abs((a&255)-(b&255))>16 || Math.Abs((a>>8&255)-(b>>8&255))>16 ||
+            Math.Abs((a>>16&255)-(b>>16&255))>16;
+    }
     // First change arms a shorter second check so animation frames are discarded.
-    public bool Ready(string arrow,bool black){
+    // A board that never holds still is read anyway, marked as Noisy.
+    public bool Ready(string arrow,bool black){return Ready(arrow,black,Environment.TickCount);}
+    internal bool Ready(string arrow,bool black,int now){
         if(Changed(arrow,black)){
             var tmp=baseline;baseline=current;current=tmp;
-            known=settling=true;return false;
+            if(!settling)since=now;
+            known=settling=true;
+            if(Noisy)restless=now;
+            if(unchecked(now-since)<Patience)return false;
+            since=restless=now;Noisy=true;return true;
         }
-        bool ready=settling;settling=false;return ready;
+        bool ready=settling;settling=false;
+        if(Noisy && unchecked(now-restless)>=Calm)Noisy=false;
+        return ready;
+    }
+    // Per-channel median of several captures. Moving particles and pulses cover a
+    // point in only some frames, so they drop out. Disposes the inputs.
+    internal static Bitmap Median(Bitmap[] frames){
+        int w=frames[0].Width,h=frames[0].Height,n=frames.Length;
+        var source=new int[n][];
+        for(int f=0;f<n;f++){
+            source[f]=new int[w*h];
+            var bits=frames[f].LockBits(new Rectangle(0,0,w,h),ImageLockMode.ReadOnly,PixelFormat.Format32bppRgb);
+            try {Marshal.Copy(bits.Scan0,source[f],0,w*h);}
+            finally {frames[f].UnlockBits(bits);frames[f].Dispose();}
+        }
+        var result=new int[w*h];
+        var v=new int[n];
+        for(int i=0;i<result.Length;i++){
+            int first=source[0][i],f=1;
+            while(f<n && source[f][i]==first)f++;
+            if(f==n){result[i]=first;continue;}
+            for(int shift=0;shift<24;shift+=8){
+                for(f=0;f<n;f++)v[f]=source[f][i]>>shift&255;
+                Array.Sort(v);
+                result[i]|=v[n/2]<<shift;
+            }
+        }
+        var image=new Bitmap(w,h,PixelFormat.Format32bppRgb);
+        var target=image.LockBits(new Rectangle(0,0,w,h),ImageLockMode.WriteOnly,PixelFormat.Format32bppRgb);
+        try {Marshal.Copy(result,0,target.Scan0,result.Length);}
+        finally {image.UnlockBits(target);}
+        return image;
     }
     public void Dispose(){
         if(original!=IntPtr.Zero)SelectObject(memory,original);

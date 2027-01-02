@@ -60,6 +60,7 @@ internal static class Language {
         {"Проверь выделение доски.","Check the board selection."},
         {"Очередь хода не определена.","Could not determine whose turn it is."},
         {"Перечитываю доску…","Reading the board again…"},
+        {"Жду, пока доска освободится…","Waiting for the board to clear…"},
         {"Доска считана. Можно искать ход.","Board read. Ready to find a move."},
         {"Проверь рамку, ориентацию и очередь хода.","Check the selection, orientation and turn."},
         {"Не удалось захватить доску.","Could not capture the board."},

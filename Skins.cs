@@ -20,6 +20,8 @@ public sealed partial class Reader {
             t.name=t.ink<35?'.':lastTiles!=null && t.Same(lastTiles[i])?
                 lastTiles[i].name:Identify(t,Id(i,Flipped),monochrome);
             cells[i]=t.name;
+            if(Suspicious(t,i,t.name))
+                throw new ArgumentException("Проверь "+Square(Id(i,Flipped))+" и убери подсказки с доски.");
         }
         return cells;
     }
@@ -55,8 +57,21 @@ public sealed partial class Reader {
 
     char[] Recognize(Tile[] tiles,bool initial,string hint,out bool learned){
         learned=false;
+        var current=pieces;
+        bool currentShape=monochrome;
+        plies=0;
         if(hint==null && Calibrated){
-            try{return Classify(tiles);}catch(ArgumentException){}
+            char[] strict=null;
+            try{strict=Classify(tiles);}catch(ArgumentException){}
+            if(strict!=null && (initial || previous==null || Reachable(strict)))return strict;
+            // Effects hide something: follow the game by its legal moves.
+            if(!initial){
+                try{
+                    var tracked=Track(tiles);
+                    if(tracked!=null)return tracked;
+                }catch(ArgumentException){if(strict==null)throw;}
+            }
+            if(strict!=null)return strict;
         }
         bool reskin=SameOccupancy(tiles);
         lastTiles=null;
@@ -91,13 +106,27 @@ public sealed partial class Reader {
         }
         bool flipped=false;
         Tile[] setup=initial?tiles:RestoreStart(tiles,out flipped);
-        if(setup!=null){
-            Learn(setup,hint,initial?(bool?)null:flipped);
-        } else if(reskin && hint==null){
-            // A skin was changed without moving. Require all twelve examples.
-            Train(tiles,previous,Flipped);
-        } else throw new ArgumentException("Новая тема? Выдели доску в начале партии.");
-        var result=Classify(tiles);
+        // Every strict attempt failed. Mid-game, try to explain the odd squares.
+        if(setup==null && hint==null){
+            var rescued=Rescue(tiles,current,currentShape);
+            if(rescued!=null)return rescued;
+        }
+        char[] result;
+        try{
+            if(setup!=null){
+                Learn(setup,hint,initial?(bool?)null:flipped);
+            } else if(reskin && hint==null){
+                // A skin was changed without moving. Require all twelve examples.
+                Train(tiles,previous,Flipped);
+            } else throw new ArgumentException("Новая тема? Выдели доску в начале партии.");
+            result=Classify(tiles);
+        } catch(ArgumentException){
+            // A start position under an effect cannot teach a skin, but may match one.
+            if(setup==null || hint!=null)throw;
+            var rescued=Rescue(tiles,current,currentShape);
+            if(rescued==null)throw;
+            return rescued;
+        }
         if(setup==null){
             for(int i=0;i<64;i++)if(result[i]!=previous[Id(i,Flipped)])
                 throw new ArgumentException("Проверь доску и очередь хода.");

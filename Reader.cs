@@ -19,6 +19,9 @@ public sealed partial class Reader {
         public double error;
         public short[] pixels=new short[N*N];
         public short[] shape;
+        public byte[] luma; // every sampled point, background included
+        public int[] raw;   // the same points in colour
+        public int cutoff;  // distance from bg that counted as ink
         // Lichess outlines are thin. Pool coverage and light separately so
         // antialiasing and fractional board scaling do not erase the details.
         public short[] Shape(){
@@ -48,6 +51,10 @@ public sealed partial class Reader {
     int number=1,clock;
     public bool Flipped, White=true, Unknown;
     public bool Calibrated {get{return pieces!=null;}}
+    public bool HasPosition {get{return previous!=null;}}
+    // While set, a new position must be seen by two captures before it counts.
+    public bool Cautious;
+    string candidate;
     public string Message;
     static bool HighContrast(Tile[] tiles){
         int extreme=0,ink=0;
@@ -159,21 +166,28 @@ public sealed partial class Reader {
                     edge[k]=Dist(c,t.bg);
                 }
                 Array.Sort(edge);
-                int cutoff=Math.Max(32,Math.Min(108,edge[8]*2+10));
+                t.cutoff=Math.Max(32,Math.Min(108,edge[8]*2+10));
                 t.check=redTiles<8 && red>=4;
-                int rr=0,gg=0,bb=0;
-                for(int y=1;y<N-1;y++) for(int x=2;x<N-2;x++) {
-                    if((x<6&&y<6)||(x>=N-6&&y>=N-6)||(x>=N-8&&y<8)||(i>=56&&x<6&&y>=N-6)) continue;
-                    int k=y*N+x,c=raw[k],d=Dist(c,t.bg);
-                    if(d<cutoff || (t.check && (c>>16)>(c&255)+32 && (c>>16)>(c>>8&255)+32)) continue;
-                    int l=((c>>16)+(c>>8&255)*2+(c&255))/4;
-                    rr+=c>>16;gg+=c>>8&255;bb+=c&255;
-                    t.pixels[k]=(short)(l+1); t.ink++; t.light+=l;
-                }
-                if(t.ink>0)t.tint=((rr/t.ink)<<16)|((gg/t.ink)<<8)|(bb/t.ink);
+                t.raw=(int[])raw.Clone();
+                t.luma=new byte[N*N];
+                for(int k=0;k<N*N;k++)t.luma[k]=(byte)(((raw[k]>>16)+(raw[k]>>8&255)*2+(raw[k]&255))/4);
+                Mask(t,i,t.cutoff);
             }
         } finally {img.UnlockBits(r);}
         return grid;
+    }
+    // Keep the points that differ enough from the square colour.
+    static void Mask(Tile t,int i,int cutoff){
+        int rr=0,gg=0,bb=0;
+        for(int y=1;y<N-1;y++) for(int x=2;x<N-2;x++) {
+            if((x<6&&y<6)||(x>=N-6&&y>=N-6)||(x>=N-8&&y<8)||(i>=56&&x<6&&y>=N-6)) continue;
+            int k=y*N+x,c=t.raw[k],d=Dist(c,t.bg);
+            if(d<cutoff || (t.check && (c>>16)>(c&255)+32 && (c>>16)>(c>>8&255)+32)) continue;
+            int l=((c>>16)+(c>>8&255)*2+(c&255))/4;
+            rr+=c>>16;gg+=c>>8&255;bb+=c&255;
+            t.pixels[k]=(short)(l+1); t.ink++; t.light+=l;
+        }
+        if(t.ink>0)t.tint=((rr/t.ink)<<16)|((gg/t.ink)<<8)|(bb/t.ink);
     }
     static double Error(Tile a,Tile b,double bound) {
         int total=a.ink+b.ink;
@@ -277,14 +291,21 @@ public sealed partial class Reader {
             for(int i=0;i<64;i++) if(((i+i/8)&1)==group)values[n++]=t[i].bg;
             baseColor[group]=Median(values,n);
         }
-        int changes=0,to=-1;
-        for(int i=0;i<64;i++) if(!t[i].check && Dist(t[i].bg,baseColor[(i+i/8)&1])>48){
-            changes++;
-            int k=Id(i,flip);
-            if(cells[k]!='.') {if(to!=-1)return -1;to=k;}
+        // Textured boards differ all over, so fall back to the yellow move mark.
+        for(int pass=0;pass<2;pass++){
+            int changes=0,to=-1,pieces=0;
+            for(int i=0;i<64;i++){
+                int usual=baseColor[(i+i/8)&1];
+                if(t[i].check || (pass==0?Dist(t[i].bg,usual)<=48:Yellow(t[i].bg)-Yellow(usual)<=30))continue;
+                changes++;
+                int k=Id(i,flip);
+                if(cells[k]!='.') {pieces++;to=k;}
+            }
+            if(changes==2 && pieces==1)return to;
         }
-        return changes==2?to:-1;
+        return -1;
     }
+    static int Yellow(int c){return Math.Min(c>>16&255,c>>8&255)-(c&255);}
     // A single initial pawn or knight move is enough to orient either view.
     static bool FirstMove(char[] cells,bool flip,string layout,out int from,out int to){
         from=to=-1;
@@ -324,6 +345,7 @@ public sealed partial class Reader {
         bool initial=IsStart(tiles);
         bool learned;
         var cells=Recognize(tiles,initial,hint,out learned);
+        if(hint==null && !learned && plies==0)Restore(tiles,cells);
         int origin=-1,destination=-1;
         string layout=Layout.Opening(cells,false);
         if(layout!=null)Flipped=false;
@@ -352,6 +374,14 @@ public sealed partial class Reader {
         } else if(opening){
             next=false;castle=Layout.Rights(layout);pass=origin-destination==16?Square(origin-8):"-";
             full=1;half=layout[origin]=='P'?0:1;unknown=false;
+        } else if(!same && plies>0) {
+            // The moves are known, so the state follows from them.
+            next=plies==2?White:!White;castle=trackedRights;pass=trackedEp;
+            if(plies==2 || !White)full++;
+            bool quiet=true;
+            for(int i=0;i<64;i++)if(previous[i]!=now[i] &&
+                (char.ToLowerInvariant(previous[i])=='p' || previous[i]!='.' && now[i]!='.'))quiet=false;
+            half=quiet?half+plies:0;
         } else if(!same) {
             int to=-1,from=-1,changed=0,arrivals=0,whiteArrivals=0,whiteDepartures=0;
             if(previous!=null)for(int i=0;i<64;i++)if(previous[i]!=now[i]) {
@@ -412,6 +442,8 @@ public sealed partial class Reader {
         }
         string result=fen+(next?" w ":" b ")+castle+" "+pass+" "+half+" "+full;
         if(Analysis.Position(result)==null)throw new ArgumentException("Проверь доску и очередь хода.");
+        if(Cautious && now!=previous && now!=candidate){candidate=now;throw new ArgumentException("Проверяю позицию…");}
+        candidate=null;
         if(learned)Remember(pieces);
         NewGame=fresh;
         lastTiles=tiles;previous=now;rights=castle;ep=pass;number=full;clock=half;White=next;Unknown=unknown;
